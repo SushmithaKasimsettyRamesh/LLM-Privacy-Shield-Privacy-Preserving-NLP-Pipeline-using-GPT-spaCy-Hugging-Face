@@ -1,0 +1,45 @@
+{"id": 1, "text": "Hi, I'm John Smith. Email me at john.smith@gmail.com or call 555-123-4567.", "pii": [["PERSON", "John Smith"], ["EMAIL", "john.smith@gmail.com"], ["PHONE", "555-123-4567"]], "keep": []}
+{"id": 2, "text": "Please reach Priya Natarajan at (617) 555-0142 before Friday.", "pii": [["PERSON", "Priya Natarajan"], ["PHONE", "(617) 555-0142"]], "keep": []}
+{"id": 3, "text": "My cell is +1 415 555 0198 and my work line is 415.555.0123.", "pii": [["PHONE", "+1 415 555 0198"], ["PHONE", "415.555.0123"]], "keep": []}
+{"id": 4, "text": "SSN on file: 123-45-6789. Please update my W-4.", "pii": [["SSN", "123-45-6789"]], "keep": []}
+{"id": 5, "text": "For the background check my social security number is 219 09 9999.", "pii": [["SSN", "219 09 9999"]], "keep": []}
+{"id": 6, "text": "Patient SSN 078051120 needs to be added to the intake form.", "pii": [["SSN", "078051120"]], "keep": []}
+{"id": 7, "text": "My card 4111 1111 1111 1111 was charged twice yesterday.", "pii": [["CREDIT_CARD", "4111 1111 1111 1111"]], "keep": []}
+{"id": 8, "text": "Refund the Mastercard 5555555555554444, expiry 09/28.", "pii": [["CREDIT_CARD", "5555555555554444"]], "keep": []}
+{"id": 9, "text": "The Amex ending the trip was 3782 822463 10005.", "pii": [["CREDIT_CARD", "3782 822463 10005"]], "keep": []}
+{"id": 10, "text": "Charge it to 378282246310005 please.", "pii": [["CREDIT_CARD", "378282246310005"]], "keep": []}
+{"id": 11, "text": "The login came from 203.0.113.45 and then 198.51.100.7.", "pii": [["IP_ADDRESS", "203.0.113.45"], ["IP_ADDRESS", "198.51.100.7"]], "keep": []}
+{"id": 12, "text": "Version 10.4.12.300 of the firmware is out.", "pii": [], "keep": ["10.4.12.300"]}
+{"id": 13, "text": "My date of birth is 01/15/1990.", "pii": [["DATE_OF_BIRTH", "01/15/1990"]], "keep": []}
+{"id": 14, "text": "DOB: 1985-07-23, member since 2019.", "pii": [["DATE_OF_BIRTH", "1985-07-23"]], "keep": []}
+{"id": 15, "text": "Ship it to 42 Elm Street, Boston, MA 02101.", "pii": [["LOCATION", "Boston"], ["ZIP_CODE", "02101"]], "keep": []}
+{"id": 16, "text": "Our office zip code is 94105-1234.", "pii": [["ZIP_CODE", "94105-1234"]], "keep": []}
+{"id": 17, "text": "Order #48213 shipped on Monday.", "pii": [], "keep": ["48213"]}
+{"id": 18, "text": "Ticket 30117 is still open in the queue.", "pii": [], "keep": ["30117"]}
+{"id": 19, "text": "We had 12500 visitors last month.", "pii": [], "keep": ["12500"]}
+{"id": 20, "text": "Contact Sarah Johnson at sarah.j@company.org about the Microsoft contract.", "pii": [["PERSON", "Sarah Johnson"], ["EMAIL", "sarah.j@company.org"], ["ORGANIZATION", "Microsoft"]], "keep": []}
+{"id": 21, "text": "Dr. Alejandro Martinez will see the patient in Chicago next week.", "pii": [["PERSON", "Alejandro Martinez"], ["LOCATION", "Chicago"]], "keep": []}
+{"id": 22, "text": "I'm Mei Ling Chen and I work at Stripe in Seattle.", "pii": [["PERSON", "Mei Ling Chen"], ["ORGANIZATION", "Stripe"], ["LOCATION", "Seattle"]], "keep": []}
+{"id": 23, "text": "Send the offer letter to Oluwaseun Adeyemi, oadeyemi@outlook.com.", "pii": [["PERSON", "Oluwaseun Adeyemi"], ["EMAIL", "oadeyemi@outlook.com"]], "keep": []}
+{"id": 24, "text": "Our OpenAI key sk-proj-4fT9xQ2mZ7LkP1aB8cD3eF6gH0jK leaked in the logs.", "pii": [["SECRET", "sk-proj-4fT9xQ2mZ7LkP1aB8cD3eF6gH0jK"]], "keep": []}
+{"id": 25, "text": "Rotate AKIAIOSFODNN7EXAMPLE, it was pasted in Slack.", "pii": [["SECRET", "AKIAIOSFODNN7EXAMPLE"]], "keep": []}
+{"id": 26, "text": "The GitHub token ghp_16C7e42F292c6912E7710c838347Ae178B4a should be revoked.", "pii": [["SECRET", "ghp_16C7e42F292c6912E7710c838347Ae178B4a"]], "keep": []}
+{"id": 27, "text": "Can you summarize this paragraph about photosynthesis?", "pii": [], "keep": []}
+{"id": 28, "text": "Remind me to water the plants tomorrow morning.", "pii": [], "keep": ["tomorrow morning"]}
+{"id": 29, "text": "Write a haiku about winter in three lines.", "pii": [], "keep": ["three lines"]}
+{"id": 30, "text": "Hey it's Tom Becker, my number changed to 312-555-0177.", "pii": [["PERSON", "Tom Becker"], ["PHONE", "312-555-0177"]], "keep": []}
+{"id": 31, "text": "Please wire it to Kenji Watanabe; his email is kenji_w@yahoo.co.jp.", "pii": [["PERSON", "Kenji Watanabe"], ["EMAIL", "kenji_w@yahoo.co.jp"]], "keep": []}
+{"id": 32, "text": "Call me at 5551234567 after 6.", "pii": [["PHONE", "5551234567"]], "keep": []}
+{"id": 33, "text": "Ana Souza (ana.souza@empresa.com.br) lives in Austin, TX 78701.", "pii": [["PERSON", "Ana Souza"], ["EMAIL", "ana.souza@empresa.com.br"], ["LOCATION", "Austin"], ["ZIP_CODE", "78701"]], "keep": []}
+{"id": 34, "text": "The meeting with Goldman Sachs is in New York on 03/14/2027.", "pii": [["ORGANIZATION", "Goldman Sachs"], ["LOCATION", "New York"]], "keep": []}
+{"id": 35, "text": "Use card 4532-0151-1283-0366 for the hotel in Denver.", "pii": [["CREDIT_CARD", "4532-0151-1283-0366"], ["LOCATION", "Denver"]], "keep": []}
+{"id": 36, "text": "Fatima Al-Sayed asked whether her claim 88231 was approved.", "pii": [["PERSON", "Fatima Al-Sayed"]], "keep": ["88231"]}
+{"id": 37, "text": "My manager is Liam O'Connor and his phone is (212) 555-0199 ext 4.", "pii": [["PERSON", "Liam O'Connor"], ["PHONE", "(212) 555-0199"]], "keep": []}
+{"id": 38, "text": "Server 10.0.0.12 holds the HR export for Rachel Green.", "pii": [["IP_ADDRESS", "10.0.0.12"], ["PERSON", "Rachel Green"]], "keep": []}
+{"id": 39, "text": "Explain the difference between TCP and UDP in 200 words.", "pii": [], "keep": ["200 words"]}
+{"id": 40, "text": "Born 7/4/1976 in Portland, Maria Lopez is our new client.", "pii": [["DATE_OF_BIRTH", "7/4/1976"], ["LOCATION", "Portland"], ["PERSON", "Maria Lopez"]], "keep": []}
+{"id": 41, "text": "email priya+billing@startup.io and cc ops@startup.io", "pii": [["EMAIL", "priya+billing@startup.io"], ["EMAIL", "ops@startup.io"]], "keep": []}
+{"id": 42, "text": "Slack bot token xoxb-2048-4096-abcdefGHIJKLmnop was in the README.", "pii": [["SECRET", "xoxb-2048-4096-abcdefGHIJKLmnop"]], "keep": []}
+{"id": 43, "text": "The quarterly revenue grew 14 percent to 2.3 million dollars.", "pii": [], "keep": ["14 percent"]}
+{"id": 44, "text": "david.kim@hospital.org reported that patient Grace Park, DOB 11/02/1958, missed her appointment.", "pii": [["EMAIL", "david.kim@hospital.org"], ["PERSON", "Grace Park"], ["DATE_OF_BIRTH", "11/02/1958"]], "keep": []}
+{"id": 45, "text": "Text 646 555 0110 when you land in Toronto.", "pii": [["PHONE", "646 555 0110"], ["LOCATION", "Toronto"]], "keep": []}

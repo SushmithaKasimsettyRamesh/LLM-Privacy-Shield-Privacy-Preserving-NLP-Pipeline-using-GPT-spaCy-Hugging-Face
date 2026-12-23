@@ -2,3 +2,9 @@ openai
 streamlit
 python-dotenv
 pandas
+spacy>=3.7
+pytest
+# After installing, download the spaCy model:
+#   python -m spacy download en_core_web_sm
+# Optional transformer layer (slower, larger download):
+#   pip install transformers torch

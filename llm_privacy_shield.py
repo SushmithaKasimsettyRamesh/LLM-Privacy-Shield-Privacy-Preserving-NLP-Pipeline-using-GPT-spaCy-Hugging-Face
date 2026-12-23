@@ -16,6 +16,7 @@ from typing import Dict, List, Tuple, Optional, Any
 from dataclasses import dataclass
 from collections import defaultdict
 import json
+import datetime
 
 # Optional: Hugging Face transformers (install with: pip install transformers)
 try:
@@ -64,17 +65,37 @@ class PIIDetector:
         print("🔧 Loading PII Detection Models...")
         
         # === REGEX PATTERNS ===
-        # These patterns catch structured PII that follows predictable formats
+        # These patterns catch structured PII that follows predictable formats.
+        # Each label can have several patterns. Some matches are checked again
+        # in _validate_regex_match (card checksum, real IP octets, ZIP context).
         self.regex_patterns = {
-            'EMAIL': r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b',
-            'PHONE': r'\b(?:\+?1[-.●]?)?(?:\([0-9]{3}\)|[0-9]{3})[-.●]?[0-9]{3}[-.●]?[0-9]{4}\b',
-            'SSN': r'\b\d{3}-\d{2}-\d{4}\b',
-            'CREDIT_CARD': r'\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}\b',
-            'IP_ADDRESS': r'\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b',
-            'DATE_OF_BIRTH': r'\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b',
-            'ZIP_CODE': r'\b\d{5}(?:-\d{4})?\b'
+            'EMAIL': [r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b'],
+            # 555-123-4567, (555) 123-4567, +1 555 123 4567, 555.123.4567, 5551234567
+            'PHONE': [r'(?<![\w+])(?:\+?1[-.\s●]?)?(?:\(\d{3}\)\s?|\d{3}[-.\s●]?)\d{3}[-.\s●]?\d{4}\b'],
+            # 123-45-6789, 123 45 6789, 123456789 (same separator throughout)
+            'SSN': [r'\b(?!000|666|9\d\d)\d{3}([-\s]?)(?!00)\d{2}\1(?!0000)\d{4}\b'],
+            # 13 to 19 digits with optional spaces or dashes (Visa, Mastercard, Amex 4-6-5 ...)
+            'CREDIT_CARD': [r'\b(?:\d[ -]?){12,18}\d\b'],
+            'IP_ADDRESS': [r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)'],
+            'DATE_OF_BIRTH': [r'\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b'],
+            'ZIP_CODE': [r'\b\d{5}(?:-\d{4})?\b'],
+            # Credentials: a leaked key is often worse than a leaked name
+            'SECRET': [
+                r'\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}',          # OpenAI / Anthropic style
+                r'\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b',  # Stripe
+                r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b',                    # AWS access key id
+                r'\bgh[pousr]_[A-Za-z0-9]{30,}\b',                   # GitHub tokens
+                r'\bgithub_pat_[A-Za-z0-9_]{40,}\b',
+                r'\bxox[abposr]-[A-Za-z0-9-]{10,}',                  # Slack tokens
+                r'\bAIza[0-9A-Za-z_-]{35}\b',                        # Google API key
+                r'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}',  # JWT
+                r'-----BEGIN [A-Z ]*PRIVATE KEY-----',
+            ],
         }
-        
+        # Only email matching is case-insensitive; key prefixes like AKIA are not
+        self._regex_flags = {'EMAIL': re.IGNORECASE}
+        self._regex_confidence = {'CREDIT_CARD': 0.99, 'SECRET': 0.99, 'SSN': 0.96}
+
         # === SPACY MODEL ===
         # spaCy is great for detecting names, organizations, and locations
         try:
@@ -142,18 +163,70 @@ class PIIDetector:
         """
         entities = []
         
-        for label, pattern in self.regex_patterns.items():
-            for match in re.finditer(pattern, text, re.IGNORECASE):
-                entities.append(PIIEntity(
-                    text=match.group(),
-                    label=label,
-                    start=match.start(),
-                    end=match.end(),
-                    confidence=0.95,  # High confidence for regex matches
-                    source='regex'
-                ))
+        for label, patterns in self.regex_patterns.items():
+            flags = self._regex_flags.get(label, 0)
+            for pattern in patterns:
+                for match in re.finditer(pattern, text, flags):
+                    if not self._validate_regex_match(label, match, text):
+                        continue
+                    entities.append(PIIEntity(
+                        text=match.group(),
+                        label=label,
+                        start=match.start(),
+                        end=match.end(),
+                        confidence=self._regex_confidence.get(label, 0.95),
+                        source='regex'
+                    ))
         
         return entities
+    
+    # Two-letter US state and territory codes, used to decide whether a bare
+    # five-digit number is really a ZIP code ("Boston, MA 02101")
+    US_STATES = set("""AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD
+        MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT
+        VA WA WV WI WY DC PR GU VI""".split())
+    
+    @staticmethod
+    def _luhn_ok(digits: str) -> bool:
+        """Standard Luhn checksum used by all major card networks"""
+        total = 0
+        for i, ch in enumerate(reversed(digits)):
+            d = int(ch)
+            if i % 2 == 1:
+                d *= 2
+                if d > 9:
+                    d -= 9
+            total += d
+        return total % 10 == 0
+    
+    def _validate_regex_match(self, label: str, match, text: str) -> bool:
+        """Second check for patterns that would otherwise over-match"""
+        value = match.group()
+        
+        if label == 'CREDIT_CARD':
+            digits = re.sub(r'\D', '', value)
+            return 13 <= len(digits) <= 19 and self._luhn_ok(digits)
+        
+        if label == 'IP_ADDRESS':
+            return all(0 <= int(part) <= 255 for part in value.split('.'))
+        
+        if label == 'ZIP_CODE':
+            # Only treat a five-digit number as a ZIP when something says so:
+            # a state code right before it, or the words "zip" / "postal".
+            # Otherwise order numbers, ticket ids and counts get masked.
+            before = text[max(0, match.start() - 25):match.start()]
+            state = re.search(r'\b([A-Z]{2}),?\s+$', before)
+            if state and state.group(1) in self.US_STATES:
+                return True
+            return bool(re.search(r'(?i)\b(?:zip|postal)(?:\s*code)?(?:\s*(?:is|:|#))?\s*$', before))
+        
+        if label == 'DATE_OF_BIRTH':
+            # A date in the future cannot be a date of birth
+            years = [p for p in re.split(r'[-/]', value) if len(p) == 4]
+            if years and int(years[0]) > datetime.date.today().year:
+                return False
+        
+        return True
     
     def _detect_spacy(self, text: str) -> List[PIIEntity]:
         """
@@ -170,6 +243,14 @@ class PIIDetector:
         
         for ent in doc.ents:
             if ent.label_ in self.spacy_label_map:
+                # Words like "tomorrow" or "last month" are not personal data;
+                # only keep spaCy dates that contain a number
+                if ent.label_ == 'DATE' and not any(c.isdigit() for c in ent.text):
+                    continue
+                # spaCy also calls bare numbers like ticket ids "DATE"; a run of
+                # digits only counts if it could be a year
+                if ent.label_ == 'DATE' and ent.text.isdigit() and len(ent.text) != 4:
+                    continue
                 entities.append(PIIEntity(
                     text=ent.text,
                     label=self.spacy_label_map[ent.label_],
@@ -301,7 +382,18 @@ class PIIDetector:
     # ANONYMIZATION & DEANONYMIZATION
     # =========================================================================
     
-    def anonymize(self, text: str, **detection_kwargs) -> Tuple[str, Dict[str, str], List[PIIEntity]]:
+    @staticmethod
+    def token_label(token: str) -> str:
+        """
+        Get the PII type from a placeholder: "{{CREDIT_CARD_2}}" -> "CREDIT_CARD"
+        
+        Splits on the LAST underscore so multi-word labels work.
+        """
+        return token.strip('{} ').rsplit('_', 1)[0]
+    
+    def anonymize(self, text: str,
+                  existing_map: Optional[Dict[str, str]] = None,
+                  **detection_kwargs) -> Tuple[str, Dict[str, str], List[PIIEntity]]:
         """
         Replace PII with tokens like {{PERSON_1}}, {{EMAIL_1}}, etc.
         
@@ -311,38 +403,60 @@ class PIIDetector:
         Input:  "Hi, I'm John Smith at john@email.com"
         Output: "Hi, I'm {{PERSON_1}} at {{EMAIL_1}}"
         
+        Placeholders are stable:
+        - the same value always gets the same placeholder, in one message and
+          across a conversation (pass the conversation's map as existing_map)
+        - numbering follows reading order and continues from existing_map, so a
+          new person in turn 2 gets {{PERSON_2}} instead of reusing {{PERSON_1}}
+        
         Args:
             text: Input text to anonymize
+            existing_map: Placeholders already used in this conversation
             **detection_kwargs: Arguments to pass to detect_pii()
         
         Returns:
             tuple: (anonymized_text, token_to_original_mapping, detected_entities)
+            The mapping holds the placeholders used in this text.
         """
+        existing_map = existing_map or {}
+        
         # Step 1: Detect all PII
         entities = self.detect_pii(text, **detection_kwargs)
         
         if not entities:
             return text, {}, []
         
-        # Step 2: Create token mapping
+        # Step 2: Create token mapping, reusing placeholders we already know
+        value_to_token = {(self.token_label(t), v): t for t, v in existing_map.items()}
+        label_counters = defaultdict(int)  # Highest number used per label
+        for token in existing_map:
+            label, _, num = token.strip('{}').rpartition('_')
+            if num.isdigit():
+                label_counters[label] = max(label_counters[label], int(num))
+        
         token_map = {}
-        label_counters = defaultdict(int)  # Track count per label type
+        entity_tokens = []
+        for entity in sorted(entities, key=lambda x: x.start):
+            key = (entity.label, entity.text)
+            if key not in value_to_token:
+                label_counters[entity.label] += 1
+                value_to_token[key] = f"{{{{{entity.label}_{label_counters[entity.label]}}}}}"
+            token = value_to_token[key]
+            token_map[token] = entity.text
+            entity_tokens.append((entity, token))
         
         # Step 3: Replace entities from END to START
         # This is critical! If we go start to end, positions shift as we replace
         anonymized = text
-        for entity in sorted(entities, key=lambda x: x.start, reverse=True):
-            # Generate unique token for this entity
-            label_counters[entity.label] += 1
-            token = f"{{{{{entity.label}_{label_counters[entity.label]}}}}}"
-            
-            # Store the mapping: token -> original value
-            token_map[token] = entity.text
-            
-            # Replace in text using exact positions
+        for entity, token in sorted(entity_tokens, key=lambda x: x[0].start, reverse=True):
             anonymized = anonymized[:entity.start] + token + anonymized[entity.end:]
         
         return anonymized, token_map, entities
+    
+    # Matches {{PERSON_1}} and also {{ PERSON_1 }}, which some models write
+    _TOKEN_RE = re.compile(r'\{\{\s*([A-Z][A-Z_]*_\d+)\s*\}\}')
+    # Matches PERSON_1 when a model drops the braces
+    _BARE_TOKEN_RE = re.compile(r'(?<![\w{])([A-Z][A-Z_]*_\d+)(?![\w}])')
     
     def deanonymize(self, text: str, token_map: Dict[str, str], 
                     skip_tokens: Optional[List[str]] = None) -> str:
@@ -350,7 +464,8 @@ class PIIDetector:
         Restore original values from anonymized text
         
         This takes the LLM's response (which contains tokens) and replaces
-        them back with the original PII values.
+        them back with the original PII values. It tolerates models that add
+        spaces inside the braces or drop the braces altogether.
         
         Example:
         Input:  "Nice to meet you {{PERSON_1}}!"
@@ -364,16 +479,48 @@ class PIIDetector:
         Returns:
             Text with original values restored
         """
-        if skip_tokens is None:
-            skip_tokens = []
+        skip = set(skip_tokens or [])
         
-        result = text
-        for token, original in token_map.items():
-            # Only replace if not in skip list
-            if token not in skip_tokens:
-                result = result.replace(token, original)
+        def restore(match):
+            token = '{{' + match.group(1) + '}}'
+            if token in token_map and token not in skip:
+                return token_map[token]
+            return token if token in token_map else match.group(0)
         
+        result = self._TOKEN_RE.sub(restore, text)
+        result = self._BARE_TOKEN_RE.sub(restore, result)
         return result
+    
+    def scan_output(self, text: str,
+                    labels: Optional[List[str]] = None) -> Tuple[str, List[PIIEntity]]:
+        """
+        Check the LLM's reply for PII it was never given, before restoring.
+        
+        The model only ever sees placeholders, so a real email, phone number,
+        card number or key in its reply came from somewhere else: it made it
+        up, it recalled it from training data, or a tool or document injected
+        it. Any such value is replaced with [REDACTED_<TYPE>].
+        
+        By default this uses the regex layer only (structured, high-risk types),
+        so ordinary names or places the model mentions are not touched.
+        
+        Returns:
+            tuple: (cleaned_text, entities_that_were_redacted)
+        """
+        token_spans = [(m.start(), m.end()) for m in self._TOKEN_RE.finditer(text)]
+        findings = []
+        for entity in self._detect_regex(text):
+            if labels is not None and entity.label not in labels:
+                continue
+            if any(not (entity.end <= s or e <= entity.start) for s, e in token_spans):
+                continue
+            findings.append(entity)
+        findings = self._deduplicate_entities(findings)
+        
+        cleaned = text
+        for entity in sorted(findings, key=lambda x: x.start, reverse=True):
+            cleaned = cleaned[:entity.start] + f"[REDACTED_{entity.label}]" + cleaned[entity.end:]
+        return cleaned, findings
     
     # =========================================================================
     # UTILITY METHODS
@@ -440,6 +587,7 @@ class PrivacyShieldPipeline:
     def process(self, user_input: str, 
                 llm_function: callable,
                 skip_remap: Optional[List[str]] = None,
+                check_output: bool = True,
                 verbose: bool = True) -> Dict[str, Any]:
         """
         Complete privacy-preserving LLM pipeline
@@ -452,7 +600,8 @@ class PrivacyShieldPipeline:
             llm_function: Function that takes masked text and returns LLM response
                          Should have signature: def my_llm(text: str) -> str
             skip_remap: PII label types to keep masked even after LLM responds
-                       Example: ['EMAIL', 'PHONE'] to keep those masked
+                       Example: ['EMAIL', 'CREDIT_CARD'] to keep those masked
+            check_output: Redact PII in the reply that the model was never given
             verbose: Print detailed logs of each stage
         
         Returns:
@@ -466,19 +615,19 @@ class PrivacyShieldPipeline:
         if verbose:
             print("\n🔍 Stage 1: Detecting and masking PII...")
         
-        # Anonymize the user's input
-        masked_text, token_map, entities = self.detector.anonymize(user_input)
+        # Anonymize the user's input, reusing this conversation's placeholders
+        masked_text, token_map, entities = self.detector.anonymize(
+            user_input, existing_map=self.conversation_memory)
         
         # Update conversation memory (track PII across multiple turns)
-        for token, original in token_map.items():
-            self.conversation_memory[token] = original
+        self.conversation_memory.update(token_map)
         
         if verbose:
             print(f"Original:  {user_input}")
             print(f"Masked:    {masked_text}")
             print(f"Detected:  {len(entities)} PII entities")
             for entity in entities:
-                print(f"  • {entity.text} → {entity.label} ({entity.source}, {entity.confidence:.2f})")
+                print(f"  • {entity.label} ({entity.source}, {entity.confidence:.2f})")
         
         # === STAGE 2: CALL LLM ===
         if verbose:
@@ -499,21 +648,31 @@ class PrivacyShieldPipeline:
         if verbose:
             print(f"LLM Response: {llm_response}")
         
-        # === STAGE 3: REMAP ORIGINAL VALUES ===
+        # === STAGE 3: CHECK THE REPLY FOR PII IT WAS NEVER GIVEN ===
+        output_findings = []
+        checked_response = llm_response
+        if check_output:
+            checked_response, output_findings = self.detector.scan_output(llm_response)
+            if verbose and output_findings:
+                print(f"\n🚨 Redacted {len(output_findings)} value(s) the model was never given: "
+                      f"{', '.join(e.label for e in output_findings)}")
+        
+        # === STAGE 4: REMAP ORIGINAL VALUES ===
         if verbose:
-            print("\n🔄 Stage 3: Remapping original values...")
+            print("\n🔄 Stage 4: Remapping original values...")
         
         # Determine which tokens to skip (keep masked)
         skip_tokens = []
         if skip_remap:
-            for token, original in token_map.items():
-                # Extract label from token (e.g., "{{EMAIL_1}}" → "EMAIL")
-                label = token.split('_')[0].replace('{', '').replace('}', '')
-                if label in skip_remap:
+            for token in self.conversation_memory:
+                if self.detector.token_label(token) in skip_remap:
                     skip_tokens.append(token)
         
-        # Restore original PII values in the LLM's response
-        final_output = self.detector.deanonymize(llm_response, token_map, skip_tokens)
+        # Restore original PII values in the LLM's response. The whole
+        # conversation map is used, so a reply can mention someone from an
+        # earlier turn.
+        final_output = self.detector.deanonymize(
+            checked_response, self.conversation_memory, skip_tokens)
         
         if verbose:
             print(f"Final Output: {final_output}")
@@ -528,10 +687,15 @@ class PrivacyShieldPipeline:
             'detected_entities': entities,
             'token_mapping': token_map,
             'llm_response': llm_response,
+            'output_findings': output_findings,
             'final_output': final_output,
             'skipped_tokens': skip_tokens,
             'conversation_memory': dict(self.conversation_memory)
         }
+    
+    def reset(self):
+        """Forget this conversation's placeholders (call at end of session)"""
+        self.conversation_memory.clear()
 
 
 # =============================================================================

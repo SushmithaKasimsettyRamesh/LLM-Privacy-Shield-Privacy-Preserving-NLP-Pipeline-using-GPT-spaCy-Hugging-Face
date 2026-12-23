@@ -1,0 +1,212 @@
+"""
+Tests for LLM Privacy Shield.
+
+Run with:  pytest -q
+All values below are made up. Card numbers are public test numbers.
+"""
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+REGEX_ONLY = dict(use_regex=True, use_spacy=False, use_hf=False)
+
+
+def masked(detector, text, **kw):
+    out, _, _ = detector.anonymize(text, **(kw or REGEX_ONLY))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 1. Structured PII never reaches the model (regex layer)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,secret", [
+    ("Email me at john.smith@gmail.com", "john.smith@gmail.com"),
+    ("Call 555-123-4567 today", "555-123-4567"),
+    ("Call (617) 555-0142 today", "(617) 555-0142"),
+    ("Call +1 415 555 0198 today", "+1 415 555 0198"),
+    ("Call 415.555.0123 today", "415.555.0123"),
+    ("SSN 123-45-6789", "123-45-6789"),
+    ("SSN 219 09 9999", "219 09 9999"),
+    ("SSN 078051120", "078051120"),
+    ("Card 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("Card 4532-0151-1283-0366", "4532-0151-1283-0366"),
+    ("Amex 3782 822463 10005", "3782 822463 10005"),
+    ("Amex 378282246310005", "378282246310005"),
+    ("From 203.0.113.45 at noon", "203.0.113.45"),
+    ("DOB 01/15/1990", "01/15/1990"),
+    ("Boston, MA 02101", "02101"),
+    ("zip code is 94105-1234", "94105-1234"),
+    ("key sk-proj-4fT9xQ2mZ7LkP1aB8cD3eF6gH0jK", "sk-proj-4fT9xQ2mZ7LkP1aB8cD3eF6gH0jK"),
+    ("aws AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+])
+def test_structured_pii_is_masked(detector, text, secret):
+    out = masked(detector, text)
+    assert secret not in out
+    # no fragment of the value survives either (e.g. the last digits of a card)
+    digits = re.sub(r"\D", "", secret)
+    if len(digits) >= 5:
+        rest = re.sub(r"\{\{[A-Z_]+_\d+\}\}", "", out)
+        assert digits[-4:] not in re.sub(r"\D", "", rest)
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Order #48213 shipped", "48213"),
+    ("Ticket 30117 is open", "30117"),
+    ("We had 12500 visitors", "12500"),
+    ("Firmware 10.4.12.300 is out", "10.4.12.300"),
+    ("Card 4111 1111 1111 1112", "4111 1111 1111 1112"),   # fails the card checksum
+    ("Meeting on 03/14/2099", "03/14/2099"),                # future date, not a DOB
+])
+def test_non_pii_numbers_are_left_alone(detector, text, value):
+    assert value in masked(detector, text)
+
+
+# ---------------------------------------------------------------------------
+# 2. Names, places and organizations (spaCy layer)
+# ---------------------------------------------------------------------------
+
+def test_spacy_masks_names_and_places(detector, needs_spacy):
+    text = "Dr. Alejandro Martinez will see the patient in Chicago next week."
+    out = masked(detector, text, use_regex=True, use_spacy=True, use_hf=False)
+    assert "Alejandro Martinez" not in out
+    assert "Chicago" not in out
+
+
+def test_relative_dates_are_not_masked(detector, needs_spacy):
+    out = masked(detector, "Remind me tomorrow morning about ticket 30117.",
+                 use_regex=True, use_spacy=True, use_hf=False)
+    assert "tomorrow morning" in out
+    assert "30117" in out
+
+
+# ---------------------------------------------------------------------------
+# 3. Placeholders are stable and reversible
+# ---------------------------------------------------------------------------
+
+def test_round_trip_restores_original(detector):
+    text = "Mail john@x.com or call 555-123-4567."
+    out, token_map, _ = detector.anonymize(text, **REGEX_ONLY)
+    assert detector.deanonymize(out, token_map) == text
+
+
+def test_same_value_gets_same_placeholder(detector):
+    out, token_map, _ = detector.anonymize("a@x.com, b@x.com, again a@x.com", **REGEX_ONLY)
+    assert out == "{{EMAIL_1}}, {{EMAIL_2}}, again {{EMAIL_1}}"
+    assert token_map == {"{{EMAIL_1}}": "a@x.com", "{{EMAIL_2}}": "b@x.com"}
+
+
+def test_restore_tolerates_reformatted_placeholders(detector):
+    token_map = {"{{PERSON_1}}": "John Smith"}
+    assert detector.deanonymize("Hi {{ PERSON_1 }}!", token_map) == "Hi John Smith!"
+    assert detector.deanonymize("Hi PERSON_1!", token_map) == "Hi John Smith!"
+    # unknown placeholders are left as they are
+    assert detector.deanonymize("Hi PERSON_9", token_map) == "Hi PERSON_9"
+
+
+def test_keep_masked_works_for_multi_word_labels(detector, pipeline):
+    result = pipeline.process(
+        "Card 4111 1111 1111 1111, email a@x.com",
+        llm_function=lambda t: f"Noted: {t}",
+        skip_remap=["CREDIT_CARD"],
+        verbose=False,
+    )
+    assert "4111 1111 1111 1111" not in result["final_output"]
+    assert "{{CREDIT_CARD_1}}" in result["final_output"]
+    assert "a@x.com" in result["final_output"]
+
+
+# ---------------------------------------------------------------------------
+# 4. Multi-turn conversations
+# ---------------------------------------------------------------------------
+
+def test_multi_turn_placeholders_do_not_collide(pipeline):
+    echo = lambda t: t
+    r1 = pipeline.process("Write to a@x.com", llm_function=echo, verbose=False)
+    r2 = pipeline.process("Now write to b@x.com and a@x.com", llm_function=echo, verbose=False)
+    assert r1["masked_input"] == "Write to {{EMAIL_1}}"
+    assert r2["masked_input"] == "Now write to {{EMAIL_2}} and {{EMAIL_1}}"
+    assert pipeline.conversation_memory == {"{{EMAIL_1}}": "a@x.com", "{{EMAIL_2}}": "b@x.com"}
+
+
+def test_reply_can_mention_earlier_turn(pipeline):
+    pipeline.process("My email is a@x.com", llm_function=lambda t: "ok", verbose=False)
+    r = pipeline.process("What was my email?", llm_function=lambda t: "It was {{EMAIL_1}}.",
+                         verbose=False)
+    assert r["final_output"] == "It was a@x.com."
+
+
+def test_reset_clears_memory(pipeline):
+    pipeline.process("a@x.com", llm_function=lambda t: t, verbose=False)
+    pipeline.reset()
+    assert pipeline.conversation_memory == {}
+
+
+# ---------------------------------------------------------------------------
+# 5. The model never sees PII, and its reply is checked
+# ---------------------------------------------------------------------------
+
+def test_llm_never_receives_raw_pii(pipeline):
+    seen = []
+
+    def spy_llm(text):
+        seen.append(text)
+        return "Done."
+
+    pipeline.process("I'm at jane@corp.com, 555-123-4567, card 4111 1111 1111 1111",
+                     llm_function=spy_llm, verbose=False)
+    sent = seen[0]
+    for value in ["jane@corp.com", "555-123-4567", "4111 1111 1111 1111"]:
+        assert value not in sent
+
+
+def test_new_pii_in_reply_is_redacted(pipeline):
+    def leaky_llm(text):
+        return "Sure. You can also call our agent at 212-555-0100 or use key AKIAIOSFODNN7EXAMPLE."
+
+    r = pipeline.process("Help me reach support", llm_function=leaky_llm, verbose=False)
+    assert "212-555-0100" not in r["final_output"]
+    assert "AKIAIOSFODNN7EXAMPLE" not in r["final_output"]
+    assert "[REDACTED_PHONE]" in r["final_output"]
+    assert {e.label for e in r["output_findings"]} == {"PHONE", "SECRET"}
+
+
+def test_user_values_are_restored_not_redacted(pipeline):
+    r = pipeline.process("Call me at 555-123-4567",
+                         llm_function=lambda t: "I will call {{PHONE_1}}.", verbose=False)
+    assert r["final_output"] == "I will call 555-123-4567."
+    assert r["output_findings"] == []
+
+
+def test_output_check_can_be_turned_off(pipeline):
+    r = pipeline.process("hi", llm_function=lambda t: "call 212-555-0100",
+                         check_output=False, verbose=False)
+    assert r["final_output"] == "call 212-555-0100"
+
+
+def test_verbose_logs_do_not_print_pii(pipeline, capsys):
+    pipeline.process("Email jane@corp.com", llm_function=lambda t: "ok", verbose=True)
+    printed = capsys.readouterr().out
+    assert "Detected:" in printed
+    # the original input line is printed on purpose; the entity list is not
+    entity_lines = [l for l in printed.splitlines() if l.strip().startswith("•")]
+    assert entity_lines and all("jane@corp.com" not in l for l in entity_lines)
+
+
+# ---------------------------------------------------------------------------
+# 6. Regression floor on the labeled set
+# ---------------------------------------------------------------------------
+
+def test_labeled_set_recall_floor(detector, needs_spacy):
+    """Fails if a change drops protection below what we measured (61/63)."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "eval"))
+    from evaluate import evaluate
+
+    data = Path(__file__).resolve().parent.parent / "eval" / "pii_eval_set.jsonl"
+    cases = [json.loads(l) for l in data.read_text().splitlines() if l.strip()]
+    r = evaluate(detector, cases, use_regex=True, use_spacy=True, use_hf=False)
+    assert r["recall"] >= 0.95
+    assert r["keep_values_masked"] == 0

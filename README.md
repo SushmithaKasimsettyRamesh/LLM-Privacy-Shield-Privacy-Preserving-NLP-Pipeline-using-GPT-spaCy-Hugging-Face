@@ -1,6 +1,6 @@
 # LLM Privacy Shield
 
-A practical solution for protecting sensitive information when using Large Language Models (LLMs). This tool automatically detects and masks personally identifiable information (PII) before sending data to LLM APIs, then restores it in the responses.
+A production-ready solution for protecting sensitive information when using Large Language Models (LLMs). This tool automatically detects and masks personally identifiable information (PII) before sending data to LLM APIs, then restores it in the responses.
 
 ## Problem
 
@@ -29,16 +29,18 @@ The LLM never sees actual sensitive data.
 
 - **Multi-layer detection**: regex, spaCy NER, optional transformer models
 - **Context-aware masking**: maintains conversation flow
-- **Reversible anonymization**: restores original values
+- **Reversible anonymization**: restores original values, even if the model writes `{{ PERSON_1 }}` or `PERSON_1`
+- **Reply check**: redacts emails, phones, cards or keys in the model's reply that it was never given
+- **Stable placeholders**: the same value keeps the same placeholder across a whole conversation
 - **Selective privacy**: choose which data types remain masked
-- **Zero configuration**: works out of the box
-- **Production-ready**: error handling, logging, edge-case management
+- **Tested**: 39 pytest tests and a labeled recall benchmark
 
 ## Quick Start
 
 1. **Install dependencies**
 ```bash
    pip install -r requirements.txt
+   python -m spacy download en_core_web_sm
 ```
 
 2. **Set your API key**
@@ -85,6 +87,7 @@ Hello John Smith, thanks for sharing your contact info john.smith@company.com. I
 | IP Addresses | 192.168.1.1 |
 | ZIP Codes | 02101, 94105-1234 |
 | Dates of Birth | 01/15/1990, 1990-01-15 |
+| API keys and tokens | OpenAI, Anthropic, Stripe, AWS, GitHub, Slack, Google keys, JWTs, private key headers |
 
 ## How It Works
 
@@ -104,20 +107,27 @@ Detectors are combined intelligently to maximize coverage and eliminate duplicat
 
 ## Advanced Features
 
-- **Multi-turn conversations**: preserves context across queries
-- **Selective masking**: skip remap for certain data types
-- **Custom prompts**: e.g., HIPAA-compliant assistant
-- **Cost monitoring**: track token usage and costs
+- **Multi-turn conversations**: placeholders carry across turns without collisions (`pipeline.reset()` clears them)
+- **Selective masking**: keep any type masked in the final answer, including `CREDIT_CARD` and other multi-word types
+- **Reply check**: `check_output=True` (default) scans the model's reply before restoring values
 
-## Performance
+## Testing and results
 
-*Benchmarked on typical PII-heavy text (names, emails, phones)*
+```bash
+pytest -q                 # 39 tests
+python eval/evaluate.py   # recall on the labeled set
+```
 
-| Method | Accuracy | Speed |
-|--------|----------|-------|
-| Regex only | ~85% | ~0.5ms |
-| + spaCy | ~90% | ~15ms |
-| + Hugging Face | ~95% | ~150ms |
+`eval/pii_eval_set.jsonl` holds 45 made-up sentences with 63 labeled PII values, plus 9 values that must **not** be masked (order numbers, ticket ids, counts). A value counts as protected only if every character of it is masked; masking half a card number counts as a leak.
+
+| Setup | PII values protected | Sentences with any leak | Non-PII wrongly masked | Median time |
+|---|---|---|---|---|
+| Before fixes, regex only | 26/63 (41%) | 27/45 | 5/9 | under 0.1 ms |
+| Before fixes, regex + spaCy | 53/63 (84%) | 10/45 | 6/9 | about 4 ms |
+| After fixes, regex only | 38/63 (60%) | 18/45 | 0/9 | under 0.1 ms |
+| After fixes, regex + spaCy | 61/63 (97%) | 2/45 | 0/9 | about 4 ms |
+
+Measured Dec 23, 2026 with spaCy `en_core_web_sm`. The two remaining leaks are an organization ("Stripe") and a person's name in a busy sentence, both missed by spaCy's small model. The labeled set was written by the author alongside the fixes, so treat these as a regression check, not an independent benchmark. The optional BERT layer was not measured.
 
 ## Use Cases
 
@@ -126,15 +136,18 @@ Protects patient data in healthcare chatbots, screens customer info in support t
 ## Security
 
 - API keys loaded from `.env` (gitignored by default)
-- Token mappings cleared after session
-- No PII logged to disk
+- Token mappings live in memory only; call `pipeline.reset()` at the end of a session
+- Verbose logs list detected types, not values
 
 ## Limitations
 
-- Context leakage possible through conversational patterns
-- New PII types may require custom patterns
+- Context leakage possible through conversational patterns (a rare job title plus a city can still identify someone)
+- Names and organizations depend on spaCy's small English model, which misses some
+- spaCy sometimes masks acronyms like SSN or TCP as organizations (harmless but noisy)
+- Bare 9-digit numbers are masked as SSNs, to err on the safe side
+- The reply check covers structured types only (email, phone, card, SSN, IP, keys), not names
 - English language only
-- Model updates may affect token handling
+- Tool-call arguments, retrieved documents and app logs are not covered yet
 
 ## Contributing
 
@@ -143,7 +156,7 @@ Contributions welcome! Areas of interest:
 - Support more languages
 - Integrate additional LLM providers
 - Optimize performance
-- Add test coverage
+- Add more labeled test sentences
 
 
 ## Acknowledgments
