@@ -80,16 +80,28 @@ class PIIDetector:
             'DATE_OF_BIRTH': [r'\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b'],
             'ZIP_CODE': [r'\b\d{5}(?:-\d{4})?\b'],
             # Credentials: a leaked key is often worse than a leaked name
+            # A pattern with a group named v masks only that group (the value,
+            # not the "api_key=" in front of it).
             'SECRET': [
                 r'\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}',          # OpenAI / Anthropic style
-                r'\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b',  # Stripe
+                # Stripe-style live/test keys, including any prefix glued to them
+                r'(?<![A-Za-z0-9])[A-Za-z0-9-]*?_?(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_]{6,}',
                 r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b',                    # AWS access key id
                 r'\bgh[pousr]_[A-Za-z0-9]{30,}\b',                   # GitHub tokens
                 r'\bgithub_pat_[A-Za-z0-9_]{40,}\b',
                 r'\bxox[abposr]-[A-Za-z0-9-]{10,}',                  # Slack tokens
                 r'\bAIza[0-9A-Za-z_-]{35}\b',                        # Google API key
-                r'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}',  # JWT
+                # JWT: base64 '{"' header, payload, and a signature that may be
+                # short or empty (unsigned "alg: none" tokens are still tokens)
+                r'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*',
                 r'-----BEGIN [A-Z ]*PRIVATE KEY-----',
+                # Bearer / Basic tokens in an Authorization header or on their own
+                r'(?i)\b(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{8,})',
+                # Credential assignments: api_key=..., AWS_SECRET_ACCESS_KEY: ...,
+                # "apiKey": "...", token=..., client_secret=...
+                r'(?i)\b[A-Za-z0-9_.-]*(?:api[_-]?key|apikey|access[_-]?key(?:[_-]?id)?|secret(?:[_-]?key)?|'
+                r'client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|token)'
+                r'["\']?\s*[:=]\s*["\']?(?P<v>[A-Za-z0-9._~+/=-]{8,})',
             ],
         }
         # Only email matching is case-insensitive; key prefixes like AKIA are not
@@ -162,6 +174,7 @@ class PIIDetector:
         predictable formats
         """
         entities = []
+        id_spans = self._identifier_spans(text)
         
         for label, patterns in self.regex_patterns.items():
             flags = self._regex_flags.get(label, 0)
@@ -169,16 +182,37 @@ class PIIDetector:
                 for match in re.finditer(pattern, text, flags):
                     if not self._validate_regex_match(label, match, text):
                         continue
+                    group = 'v' if 'v' in match.re.groupindex else 0
+                    start, end = match.span(group)
+                    if label != 'SECRET' and self._inside_identifier(start, end, id_spans):
+                        continue
                     entities.append(PIIEntity(
-                        text=match.group(),
+                        text=text[start:end],
                         label=label,
-                        start=match.start(),
-                        end=match.end(),
+                        start=start,
+                        end=end,
                         confidence=self._regex_confidence.get(label, 0.95),
                         source='regex'
                     ))
         
         return entities
+    
+    # Machine identifiers that contain digit runs but are not personal data:
+    # UUIDs and ISO 8601 timestamps with a time part
+    _IDENTIFIER_RES = [
+        re.compile(r'\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b'),
+        re.compile(r'\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?'),
+    ]
+    
+    def _identifier_spans(self, text: str) -> List[Tuple[int, int]]:
+        return [m.span() for r in self._IDENTIFIER_RES for m in r.finditer(text)]
+    
+    @staticmethod
+    def _inside_identifier(start: int, end: int, spans: List[Tuple[int, int]]) -> bool:
+        return any(s <= start and end <= e for s, e in spans)
+    
+    # Words that mark a dotted number as a version, not an IP address
+    _VERSION_BEFORE_RE = re.compile(r'(?i)(?:\b(?:version|ver|semver|release|tag|build)\s*:?\s*v?|(?<![A-Za-z])v)$')
     
     # Two-letter US state and territory codes, used to decide whether a bare
     # five-digit number is really a ZIP code ("Boston, MA 02101")
@@ -208,7 +242,25 @@ class PIIDetector:
             return 13 <= len(digits) <= 19 and self._luhn_ok(digits)
         
         if label == 'IP_ADDRESS':
-            return all(0 <= int(part) <= 255 for part in value.split('.'))
+            if not all(0 <= int(part) <= 255 for part in value.split('.')):
+                return False
+            # "version 1.2.3.4", "v4.10.255.254": a version number, not a host
+            before = text[max(0, match.start() - 12):match.start()]
+            return not self._VERSION_BEFORE_RE.search(before)
+        
+        if label == 'PHONE':
+            # A bare 10-digit run is only a US phone number if the area code
+            # could be real (US area codes never start with 0 or 1). This keeps
+            # Unix timestamps like 1766889600 visible.
+            digits = re.sub(r'\D', '', value)
+            if digits == value and len(digits) == 10 and digits[0] in '01':
+                return False
+        
+        if label == 'SECRET' and 'v' in match.re.groupindex:
+            v = match.group('v')
+            # A credential value has at least one digit or mixes cases;
+            # "token = something" in prose does not count
+            return bool(re.search(r'\d', v) or (re.search(r'[a-z]', v) and re.search(r'[A-Z]', v)))
         
         if label == 'ZIP_CODE':
             # Only treat a five-digit number as a ZIP when something says so:
@@ -250,6 +302,19 @@ class PIIDetector:
                 # spaCy also calls bare numbers like ticket ids "DATE"; a run of
                 # digits only counts if it could be a year
                 if ent.label_ == 'DATE' and ent.text.isdigit() and len(ent.text) != 4:
+                    continue
+                # Log timestamps and UUIDs are machine data, not personal data
+                if any(s <= ent.start_char and ent.end_char <= e or
+                       ent.start_char <= s < ent.end_char
+                       for s, e in self._identifier_spans(text)):
+                    continue
+                # Real names and places don't contain digits; spaCy sometimes
+                # tags hashes or ids like "abcd1234" as people
+                if ent.label_ in ('PERSON', 'ORG', 'GPE', 'LOC', 'FAC') and any(c.isdigit() for c in ent.text):
+                    continue
+                # Short all-caps words like API, IP, RFC or SSN are usually terms,
+                # not organizations (known trade-off: IBM or NASA stay visible)
+                if ent.label_ == 'ORG' and re.fullmatch(r'[A-Z]{2,5}', ent.text):
                     continue
                 entities.append(PIIEntity(
                     text=ent.text,

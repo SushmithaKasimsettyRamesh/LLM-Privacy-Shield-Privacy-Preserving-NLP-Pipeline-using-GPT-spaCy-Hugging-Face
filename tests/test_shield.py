@@ -210,3 +210,43 @@ def test_labeled_set_recall_floor(detector, needs_spacy):
     r = evaluate(detector, cases, use_regex=True, use_spacy=True, use_hf=False)
     assert r["recall"] >= 0.95
     assert r["keep_values_masked"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Credentials in common shapes, and machine data that must stay visible
+# (added Dec 29, 2026; all keys are made up)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,secret", [
+    ("Authorization: Bearer q8Zt3LmN0pRw7XyK2vBs", "q8Zt3LmN0pRw7XyK2vBs"),
+    ("export STRIPE_KEY=acme_sk_test_9fK2mQ7xL1", "acme_sk_test_9fK2mQ7xL1"),
+    ("client_secret=Zx91-ab77-Qp00-kk12", "Zx91-ab77-Qp00-kk12"),
+    ('config {"apiKey": "k3y_9Hq2Lm8Rt4"}', "k3y_9Hq2Lm8Rt4"),
+    ("AWS_SECRET_ACCESS_KEY: wJalr9XUtnFEMI7K7MDENG", "wJalr9XUtnFEMI7K7MDENG"),
+    ("refresh_token=rt.88a1f0c2d9e4", "rt.88a1f0c2d9e4"),
+    # unsigned JWT ("alg": "none") still counts as a token
+    ("t=eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJ1aWQiOjQyfQ.", "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0"),
+])
+def test_credentials_are_masked(detector, text, secret):
+    assert secret not in masked(detector, text)
+
+
+@pytest.mark.parametrize("text,value", [
+    ("The token field is described in the docs", "token field"),
+    ("Upgrade to version 3.1.4.1 today", "3.1.4.1"),
+    ("Running build v2.0.10.7", "2.0.10.7"),
+    ("Job ran at 2025-11-02T08:15:30Z", "2025-11-02T08:15:30Z"),
+    ("Trace 123e4567-e89b-12d3-a456-426614174000 failed", "123e4567-e89b-12d3-a456-426614174000"),
+    ("Unix time 1700000000 in the log", "1700000000"),
+])
+def test_machine_data_stays_visible(detector, text, value):
+    assert value in masked(detector, text)
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Read the API reference first", "API"),
+    ("Commit 9f8e7d6c fixed the bug", "9f8e7d6c"),
+])
+def test_spacy_does_not_mask_terms_or_hashes(detector, needs_spacy, text, value):
+    out, _, _ = detector.anonymize(text, use_regex=True, use_spacy=True, use_hf=False)
+    assert value in out
