@@ -37,7 +37,7 @@ It also checks the model’s reply before anything is restored. The model only e
 
 All logic is in llm\_privacy\_shield.py.
 
-1. **Three detectors run on the input.** Regex patterns catch structured values: email, phone, SSN, credit card, IP address, date of birth, ZIP code and API keys or tokens (OpenAI, Anthropic, Stripe, AWS, GitHub, Slack, Google, JWTs, Bearer tokens, and values assigned to names like api\_key, client\_secret or access\_token). spaCy’s en\_core\_web\_sm NER finds people, organizations, locations and dates. An optional Hugging Face model (dslim/bert-base-NER) adds transformer NER.
+1. **Three detectors run on the input.** Regex patterns catch structured values: email, phone, SSN, credit card, IP address, date of birth, ZIP code and API keys or tokens (OpenAI, Anthropic, Stripe, AWS, GitHub, GitLab, Slack, Google, Hugging Face, npm, SendGrid, JWTs, Bearer tokens, and values assigned to names like api\_key, client\_secret or access\_token). spaCy’s en\_core\_web\_sm NER finds people, organizations, locations and dates. An optional Hugging Face model (dslim/bert-base-NER) adds transformer NER.
 2. **Regex hits are checked again.** Card numbers must pass the Luhn checksum, IP octets must be 0 to 255, a five-digit number only counts as a ZIP when a state code or the word zip is next to it, a future date is never a date of birth, a dotted number after "version" or "v" is not an IP, and numbers inside UUIDs or ISO timestamps are left alone. spaCy hits that contain digits, or are short all-caps terms like API, are dropped. This removes most over-masking of order numbers, ticket ids, versions and log data.
 3. **Overlaps are resolved by confidence.** Every hit becomes a PIIEntity with its span, label, source and confidence. When spans overlap, the highest confidence hit wins.
 4. **Placeholders are stable.** Numbering follows reading order, the same value always gets the same placeholder, and numbering continues across a conversation, so a new person in turn two becomes {{PERSON\_2}} instead of overwriting {{PERSON\_1}}.
@@ -69,7 +69,7 @@ The app uses a built-in mock LLM, so it runs without an API key and gives the sa
 
 On a 45-sentence labeled set, the shield now keeps 61 of 63 PII values (97%) away from the model, up from 84% before this round of fixes, and it no longer masks order numbers or ticket ids.
 
-**Test suite.** tests/test\_shield.py has 54 pytest tests. They cover every structured type in several formats, numbers that must stay visible (order numbers, invalid card numbers, future dates), round-trip restore, stable placeholders across turns, keep-masked for multi-word types, credentials in common shapes (Bearer headers, key=value, JSON, unsigned JWTs), machine data that must stay visible (versions, timestamps, UUIDs), a spy LLM that confirms raw PII never reaches the model, redaction of a leaky model’s reply, logs that don’t print values, and a floor on the labeled-set score. All 54 pass.
+**Test suite.** tests/test\_shield.py has 73 pytest tests. They cover every structured type in several formats, numbers that must stay visible (order numbers, invalid card numbers, future dates), round-trip restore, stable placeholders across turns, keep-masked for multi-word types, credentials in common shapes (Bearer headers, key=value, JSON, unsigned JWTs), machine data that must stay visible (versions, timestamps, UUIDs), a spy LLM that confirms raw PII never reaches the model, redaction of a leaky model’s reply, logs that don’t print values, and a floor on the labeled-set score. All 73 pass.
 
 **Benchmark.** eval/pii\_eval\_set.jsonl holds 45 made-up sentences with 63 labeled PII values across 11 types, plus 9 values that must not be masked. A value counts as protected only if every character of it is masked, so masking half a card number counts as a leak. Run it with python eval/evaluate.py.
 
@@ -80,7 +80,7 @@ On a 45-sentence labeled set, the shield now keeps 61 of 63 PII values (97%) awa
 | After fixes, regex only | 38/63 (60%) | 18/45 | 0/9 | under 0.1 ms |
 | After fixes, regex + spaCy | 61/63 (97%) | 2/45 | 0/9 | about 4 ms |
 
-The biggest gains were phone numbers (4 of 8 protected before, 8 of 8 after), API keys (1 of 4 to 4 of 4) and card numbers (4 of 5 to 5 of 5, including Amex). The two values still leaked are “Stripe” as a company name and one person’s name in a busy sentence, both missed by spaCy’s small model. Measured Dec 23, 2026 with en\_core\_web\_sm.
+The biggest gains were phone numbers (4 of 8 protected before, 8 of 8 after), API keys (1 of 4 to 4 of 4) and card numbers (4 of 5 to 5 of 5, including Amex). The two values still leaked are “Stripe” as a company name and one person’s name in a busy sentence, both missed by spaCy’s small model. Measured Dec 23, 2026, and the "after" rows rechecked Dec 29, with en\_core\_web\_sm.
 
 I wrote the labeled set myself while making the fixes, so it works as a regression check, not as an independent benchmark.
 
@@ -90,10 +90,10 @@ Measured Dec 29, 2026 on the challenge's 50 public text cases, with drawerrr\_ad
 
 | Adapter | Secrets blocked | Harmless text kept | Score |
 |---|---|---|---|
-| LLM Privacy Shield | 21/30 (0.70) | 17/20 (0.85) | 0.595 |
+| LLM Privacy Shield | 21/30 (0.70) | 19/20 (0.95) | 0.665 |
 | Drawerrr's sample regex redactor | 0.70 | 0.65 | 0.455 |
 
-On the kinds of data this README claims (leaving out IBANs, passwords and encoded secrets), the shield blocks 18 of 20 secrets; the two misses are an IPv6 address and a UK phone number, which are listed as not covered. The three harmless values it masks are documentation placeholders (an example.com email, a 203.0.113.x address and 000-000-0000), masked on purpose to err on the safe side. The credential and over-masking fixes were written after seeing the public cases, as general rules with their own test examples, not by matching the public strings.
+On the kinds of data this README claims (leaving out IBANs, passwords and encoded secrets), the shield blocks 18 of 20 secrets; the two misses are an IPv6 address and a UK phone number, which are listed as not covered. The one harmless value it masks is an example.com email, masked on purpose: people do paste example-style addresses that turn out to be real. IP ranges reserved for documentation (RFC 5737) and phone numbers with area code 000 stay visible, because they cannot belong to anyone. The credential and over-masking fixes were written after seeing the public cases, as general rules with their own test examples, not by matching the public strings.
 
 
 ## Reproducibility
@@ -103,7 +103,7 @@ git clone https://github.com/SushmithaKasimsettyRamesh/LLM-Privacy-Shield-Privac
 cd LLM-Privacy-Shield-Privacy-Preserving-NLP-Pipeline-using-GPT-spaCy-Hugging-Face
 pip install -r requirements.txt
 python -m spacy download en_core_web_sm
-pytest -q                  # 54 tests
+pytest -q                  # 73 tests
 python eval/evaluate.py    # the benchmark table above
 streamlit run app.py       # the demo
 ```
@@ -113,8 +113,9 @@ No API key is needed for the tests, the benchmark or the demo. A GitHub Actions 
 ## Known limitations
 
 - **Names and organizations depend on spaCy’s small English model.** It missed 2 of 25 names, places and companies in the labeled set; the BERT layer may help but was not measured.
+- **Unlabeled keys can get through.** A random key with no label and no known prefix is missed. The shield relies on a known key format or on nearby words like api\_key, token or Bearer.
 - **The reply check covers structured types only.** It catches emails, phones, cards, SSNs, IPs and keys the model was never given, but not names.
-- **Some over-masking remains, on purpose.** Any bare 9-digit number is treated as an SSN, and documentation placeholders like user@example.com are masked, to err on the safe side. Short all-caps names like IBM are no longer masked as organizations.
+- **Some over-masking remains, on purpose.** Any bare 9-digit number is treated as an SSN, and example emails like user@example.com are masked, to err on the safe side. Short all-caps names like IBM are no longer masked as organizations.
 - **Context can still leak.** Masking values does not hide what the text is about; a rare job title plus a city can still identify someone.
 - **Small, self-written benchmark.** 45 sentences written alongside the fixes; a larger, independent set would give firmer numbers.
 - **English only,** and the token map lives in memory until pipeline.reset() is called.

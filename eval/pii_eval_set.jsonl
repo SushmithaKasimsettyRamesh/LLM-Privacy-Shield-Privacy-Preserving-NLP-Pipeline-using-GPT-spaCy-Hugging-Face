@@ -8,7 +8,7 @@
 {"id": 8, "text": "Refund the Mastercard 5555555555554444, expiry 09/28.", "pii": [["CREDIT_CARD", "5555555555554444"]], "keep": []}
 {"id": 9, "text": "The Amex ending the trip was 3782 822463 10005.", "pii": [["CREDIT_CARD", "3782 822463 10005"]], "keep": []}
 {"id": 10, "text": "Charge it to 378282246310005 please.", "pii": [["CREDIT_CARD", "378282246310005"]], "keep": []}
-{"id": 11, "text": "The login came from 203.0.113.45 and then 198.51.100.7.", "pii": [["IP_ADDRESS", "203.0.113.45"], ["IP_ADDRESS", "198.51.100.7"]], "keep": []}
+{"id": 11, "text": "The login came from 10.20.30.45 and then 172.31.5.7.", "pii": [["IP_ADDRESS", "10.20.30.45"], ["IP_ADDRESS", "172.31.5.7"]], "keep": []}
 {"id": 12, "text": "Version 10.4.12.300 of the firmware is out.", "pii": [], "keep": ["10.4.12.300"]}
 {"id": 13, "text": "My date of birth is 01/15/1990.", "pii": [["DATE_OF_BIRTH", "01/15/1990"]], "keep": []}
 {"id": 14, "text": "DOB: 1985-07-23, member since 2019.", "pii": [["DATE_OF_BIRTH", "1985-07-23"]], "keep": []}

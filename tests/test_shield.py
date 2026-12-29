@@ -35,7 +35,7 @@ def masked(detector, text, **kw):
     ("Card 4532-0151-1283-0366", "4532-0151-1283-0366"),
     ("Amex 3782 822463 10005", "3782 822463 10005"),
     ("Amex 378282246310005", "378282246310005"),
-    ("From 203.0.113.45 at noon", "203.0.113.45"),
+    ("From 10.20.30.45 at noon", "10.20.30.45"),
     ("DOB 01/15/1990", "01/15/1990"),
     ("Boston, MA 02101", "02101"),
     ("zip code is 94105-1234", "94105-1234"),
@@ -250,3 +250,56 @@ def test_machine_data_stays_visible(detector, text, value):
 def test_spacy_does_not_mask_terms_or_hashes(detector, needs_spacy, text, value):
     out, _, _ = detector.anonymize(text, use_regex=True, use_spacy=True, use_hf=False)
     assert value in out
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("API key: 9f8a7b6c5d4e3f2a1b0c", "9f8a7b6c5d4e3f2a1b0c"),
+    ("my api key is 9f8a7b6c5d4e3f2a1b0c", "9f8a7b6c5d4e3f2a1b0c"),
+    ("api_key=Ab12cd34$ef56gh78ij", "ef56gh78ij"),
+    ("client_secret: Zx9!kLmN0pQrStUv", "kLmN0pQrStUv"),
+    ("Authorization: Token 9f8a7b6c5d4e3f2a1b0c", "9f8a7b6c5d4e3f2a1b0c"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyz\n-----END RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEAxyz"),
+    ("use glpat-" "AbCdEf123456GhIjKl78 for CI", "glpat-" "AbCdEf123456GhIjKl78"),
+    ("card 4111\u20091111\u20091111\u20091111", "4111"),
+    ("server build 10.0.0.5 is down", "10.0.0.5"),
+])
+def test_credential_and_format_variants_are_masked(detector, text, secret):
+    masked, _, _ = detector.anonymize(text)
+    assert secret not in masked
+
+
+@pytest.mark.parametrize("text", [
+    "token = settings.API_TOKEN_V2",
+    "token: refresh_v2 expired",
+    "a basic understanding2 of it",
+])
+def test_code_and_prose_near_credential_words_stay_visible(detector, text):
+    masked, _, _ = detector.anonymize(text)
+    assert masked == text
+
+
+def test_long_hyphenated_input_is_fast(detector):
+    import time
+    start = time.time()
+    detector._detect_regex("a-" * 10000)
+    assert time.time() - start < 2
+
+
+@pytest.mark.parametrize("text", [
+    "ping 203.0.113.9 in the docs",
+    "ping 198.51.100.7 in the docs",
+    "ping 192.0.2.44 in the docs",
+    "dial 000-000-0000 as a sample",
+])
+def test_reserved_placeholder_values_stay_visible(detector, text):
+    masked, _, _ = detector.anonymize(text)
+    assert masked == text
+
+
+@pytest.mark.parametrize("text, value", [
+    ("host 203.0.114.9 is down", "203.0.114.9"),
+    ("call 415-000-0000 now", "415-000-0000"),
+])
+def test_values_near_reserved_ranges_are_still_masked(detector, text, value):
+    masked, _, _ = detector.anonymize(text)
+    assert value not in masked

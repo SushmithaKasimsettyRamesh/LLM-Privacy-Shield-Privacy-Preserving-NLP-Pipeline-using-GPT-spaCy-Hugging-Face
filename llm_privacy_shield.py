@@ -69,7 +69,7 @@ class PIIDetector:
         # Each label can have several patterns. Some matches are checked again
         # in _validate_regex_match (card checksum, real IP octets, ZIP context).
         self.regex_patterns = {
-            'EMAIL': [r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b'],
+            'EMAIL': [r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b'],
             # 555-123-4567, (555) 123-4567, +1 555 123 4567, 555.123.4567, 5551234567
             'PHONE': [r'(?<![\w+])(?:\+?1[-.\s●]?)?(?:\(\d{3}\)\s?|\d{3}[-.\s●]?)\d{3}[-.\s●]?\d{4}\b'],
             # 123-45-6789, 123 45 6789, 123456789 (same separator throughout)
@@ -85,23 +85,31 @@ class PIIDetector:
             'SECRET': [
                 r'\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}',          # OpenAI / Anthropic style
                 # Stripe-style live/test keys, including any prefix glued to them
-                r'(?<![A-Za-z0-9])[A-Za-z0-9-]*?_?(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_]{6,}',
+                r'(?<![A-Za-z0-9_-])(?:[A-Za-z0-9-]{1,20}_)?(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_]{6,}',
                 r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b',                    # AWS access key id
                 r'\bgh[pousr]_[A-Za-z0-9]{30,}\b',                   # GitHub tokens
                 r'\bgithub_pat_[A-Za-z0-9_]{40,}\b',
                 r'\bxox[abposr]-[A-Za-z0-9-]{10,}',                  # Slack tokens
                 r'\bAIza[0-9A-Za-z_-]{35}\b',                        # Google API key
+                r'\bglpat-[A-Za-z0-9_-]{16,}',                       # GitLab
+                r'\b(?:hf|npm)_[A-Za-z0-9]{30,}\b',                  # Hugging Face, npm
+                r'\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}',     # SendGrid
                 # JWT: base64 '{"' header, payload, and a signature that may be
                 # short or empty (unsigned "alg: none" tokens are still tokens)
                 r'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*',
-                r'-----BEGIN [A-Z ]*PRIVATE KEY-----',
-                # Bearer / Basic tokens in an Authorization header or on their own
-                r'(?i)\b(?:bearer|basic)\s+(?P<v>[A-Za-z0-9._~+/=-]{8,})',
-                # Credential assignments: api_key=..., AWS_SECRET_ACCESS_KEY: ...,
-                # "apiKey": "...", token=..., client_secret=...
-                r'(?i)\b[A-Za-z0-9_.-]*(?:api[_-]?key|apikey|access[_-]?key(?:[_-]?id)?|secret(?:[_-]?key)?|'
-                r'client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|token)'
-                r'["\']?\s*[:=]\s*["\']?(?P<v>[A-Za-z0-9._~+/=-]{8,})',
+                # The whole key block, or everything after the header if it is cut off
+                r'-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)',
+                # Authorization headers, and Bearer tokens on their own
+                r'(?i)\bbearer\s+(?P<v>[A-Za-z0-9._~+/=-]{8,})',
+                r'(?i)\bauthorization["\']?\s*[:=]\s*["\']?(?:basic|token)\s+(?P<v>[A-Za-z0-9._~+/=-]{8,})',
+                # Credential assignments: api_key=..., API key: ..., "apiKey": "...",
+                # my api key is ..., AWS_SECRET_ACCESS_KEY=..., client_secret: ...
+                # The value runs to the next space or quote, so symbols in it are
+                # masked too. The name prefix is bounded to keep matching fast.
+                r'(?i)(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]{1,40}[_.-])?'
+                r'(?:api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|private[_-]key|secret(?:[ _-]?(?:access[ _-]?)?key)?|'
+                r'client[ _-]?secret|(?:auth|access|refresh)[ _-]?token|token)'
+                r'["\']?(?:\s*(?:=>|[:=])\s*|\s+is\s+)["\']?(?P<v>[^\s"\',;&<>{}()\[\]]{8,})',
             ],
         }
         # Only email matching is case-insensitive; key prefixes like AKIA are not
@@ -166,6 +174,12 @@ class PIIDetector:
     # DETECTION METHODS
     # =========================================================================
     
+    # Unusual spaces and dashes mapped one-to-one to plain ones, so a card or
+    # phone number written with them is still found and positions stay valid
+    _PLAIN = {**{c: ' ' for c in (0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000)},
+              **{c: '-' for c in (*range(0x2010, 0x2016), 0x2212, 0xFF0D)},
+              **{c: '"' for c in (0x201C, 0x201D)}, **{c: "'" for c in (0x2018, 0x2019)}}
+    
     def _detect_regex(self, text: str) -> List[PIIEntity]:
         """
         Detect PII using regex patterns
@@ -174,6 +188,7 @@ class PIIDetector:
         predictable formats
         """
         entities = []
+        original, text = text, text.translate(self._PLAIN)
         id_spans = self._identifier_spans(text)
         
         for label, patterns in self.regex_patterns.items():
@@ -187,7 +202,7 @@ class PIIDetector:
                     if label != 'SECRET' and self._inside_identifier(start, end, id_spans):
                         continue
                     entities.append(PIIEntity(
-                        text=text[start:end],
+                        text=original[start:end],
                         label=label,
                         start=start,
                         end=end,
@@ -212,7 +227,7 @@ class PIIDetector:
         return any(s <= start and end <= e for s, e in spans)
     
     # Words that mark a dotted number as a version, not an IP address
-    _VERSION_BEFORE_RE = re.compile(r'(?i)(?:\b(?:version|ver|semver|release|tag|build)\s*:?\s*v?|(?<![A-Za-z])v)$')
+    _VERSION_BEFORE_RE = re.compile(r'(?i)(?:\b(?:version|ver|semver|release)\s*:?\s*v?|(?<![A-Za-z])v)$')
     
     # Two-letter US state and territory codes, used to decide whether a bare
     # five-digit number is really a ZIP code ("Boston, MA 02101")
@@ -244,6 +259,9 @@ class PIIDetector:
         if label == 'IP_ADDRESS':
             if not all(0 <= int(part) <= 255 for part in value.split('.')):
                 return False
+            # Ranges reserved for documentation (RFC 5737) never belong to a host
+            if value.startswith(('192.0.2.', '198.51.100.', '203.0.113.')):
+                return False
             # "version 1.2.3.4", "v4.10.255.254": a version number, not a host
             before = text[max(0, match.start() - 12):match.start()]
             return not self._VERSION_BEFORE_RE.search(before)
@@ -253,11 +271,24 @@ class PIIDetector:
             # could be real (US area codes never start with 0 or 1). This keeps
             # Unix timestamps like 1766889600 visible.
             digits = re.sub(r'\D', '', value)
+            if digits[-10:].startswith('000'):
+                return False  # 000 is never a real area code
             if digits == value and len(digits) == 10 and digits[0] in '01':
                 return False
         
         if label == 'SECRET' and 'v' in match.re.groupindex:
             v = match.group('v')
+            # References in code are not credentials: settings.API_TOKEN_V2,
+            # getToken2(), $VAR
+            after = text[match.end('v'):match.end('v') + 1]
+            if after in ('(', '[') or v.startswith('$') or re.fullmatch(
+                    r'(?:[A-Za-z_]+\.)+[A-Za-z_]\w*', v) and len(v) < 32:
+                return False
+            # "token" and "secret" are also ordinary words, so a short value
+            # after them needs to look random ("token: refresh_v2" does not)
+            if len(v) < 12 and re.search(r'(?i)\b(?:token|secret)["\']?\s*(?:[:=]|is\b)', match.group()) \
+                    and re.fullmatch(r'[A-Za-z_]+\d{0,4}', v):
+                return False
             # A credential value has at least one digit or mixes cases;
             # "token = something" in prose does not count
             return bool(re.search(r'\d', v) or (re.search(r'[a-z]', v) and re.search(r'[A-Z]', v)))
@@ -302,6 +333,9 @@ class PIIDetector:
                 # spaCy also calls bare numbers like ticket ids "DATE"; a run of
                 # digits only counts if it could be a year
                 if ent.label_ == 'DATE' and ent.text.isdigit() and len(ent.text) != 4:
+                    continue
+                # A dotted number is an IP or version; the regex layer decides those
+                if re.search(r'\d+\.\d+\.\d+\.\d+', ent.text):
                     continue
                 # Log timestamps and UUIDs are machine data, not personal data
                 if any(s <= ent.start_char and ent.end_char <= e or
